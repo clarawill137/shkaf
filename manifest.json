@@ -1,0 +1,12 @@
+{
+    "display_name": "👔 Шкаф хэдов",
+    "loading_order": 99,
+    "requires": [],
+    "optional": [],
+    "js": "index.js",
+    "css": "style.css",
+    "author": "Дарья + Claude",
+    "version": "0.1.0",
+    "homePage": "https://github.com/clarawill137/shkaf",
+    "auto_update": false
+}
