@@ -5,7 +5,7 @@
 
 import { str, txt, arr, num, clamp, uid, norm, similar, short } from './kit.js';
 
-export const VERSION = '0.1.0';
+export const VERSION = '0.1.1';
 
 export const SECS = [
     ['char', 'Характер', '🧠', true],
@@ -76,10 +76,12 @@ export function fixSet(s0) {
         sec: secOk(s.sec) || 'small',
         eras: arr(s.eras).map(x => str(x)).filter(Boolean),
         img: str(s.img),
+        thumb: str(s.thumb),   // 0.1.1: превью 360 на обложку в сетке (айфону не тянуть полный скрин)
         imgs: arr(s.imgs).map(x => str(x)).filter(Boolean),
         src: { type: str(s.src?.type) || 'text', img: str(s.src?.img), text: txt(s.src?.text), who: str(s.src?.who) },
         items: arr(s.items).map(x => str(x)).filter(Boolean),
         pending: !!s.pending,
+        tries: num(s.tries, 0),   // 0.1.1: попытки разбора — на случай, если вкладка падает на одном и том же
         err: str(s.err),
         at: num(s.at, Date.now()),
     };

@@ -114,3 +114,17 @@ test('вход разбора: люди, эпохи, канон, уже в шк�
     assert.match(t, /на картинке/);
     assert.match(C.importSystem(), /\{\{user\}\}/);
 });
+
+test('0.1.1: превью обложки живёт в подборке (айфону не тянуть полный скрин)', () => {
+    const s = C.fixSet({ pending: true, src: { type: 'img', img: '/user/images/shkaf/a.jpg' }, img: '/user/images/shkaf/a.jpg', thumb: '/user/images/shkaf/a_mini.jpg' });
+    assert.equal(s.thumb, '/user/images/shkaf/a_mini.jpg');
+    const d = C.fixData({ items: [], sets: [s] });
+    assert.equal(d.sets[0].thumb, '/user/images/shkaf/a_mini.jpg');
+    assert.equal(C.fixSet({ src: { type: 'text', text: 'x' } }).thumb, '');
+});
+
+test('0.1.1: попытки разбора переживают перезагрузку', () => {
+    const s = C.fixSet({ pending: true, tries: 2, src: { type: 'img', img: '/a.jpg' } });
+    assert.equal(s.tries, 2);
+    assert.equal(C.fixSet({ src: { type: 'text', text: 'x' } }).tries, 0);
+});

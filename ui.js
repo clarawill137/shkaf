@@ -19,7 +19,7 @@ export function cfg() {
 }
 export const saveCfg = () => { try { ctx().saveSettingsDebounced(); } catch { /* */ } };
 
-const ui = { view: 'sets', who: '', sec: '', all: false, expand: new Set(), files: [], busy: new Set(), eras: { list: [], cur: '' } };
+const ui = { view: 'sets', who: '', sec: '', all: false, expand: new Set(), prep: null, busy: new Set(), eras: { list: [], cur: '' } };
 
 // ───────────── люди ─────────────
 
@@ -90,6 +90,7 @@ export function close() {
     const dlg = document.getElementById('sk-dialog');
     if (!dlg) return;
     closeSheet();
+    prepStop();
     dlg.querySelector('#sk-app')?.classList.remove('on');
     setTimeout(() => { if (dlg.open) dlg.close(); }, 180);
 }
@@ -133,10 +134,12 @@ export function render() {
     body.scrollTop = y;
 }
 
-function setCover(s) {
+// 0.1.1: в сетке — превью 360 (s.thumb), без размытого слоя под ним: полноразмерные скрины с blur() роняли вкладку
+// на айфоне. Целиком скрин — только в листе подборки, один.
+function setCover(s, big = false) {
     const img = s.img || s.src.img;
     if (!img) return `<div class="sk-cover sk-cover-t"><span>${esc(str(s.src.text || s.name, 140))}</span></div>`;
-    return `<div class="sk-cover"><i style="background-image:url('${esc(img)}')"></i><img src="${esc(img)}" alt="" loading="lazy"></div>`;
+    return `<div class="sk-cover${big ? ' big' : ''}"><img src="${esc(big ? img : (s.thumb || img))}" alt="" loading="lazy" decoding="async"></div>`;
 }
 
 function viewSets() {
@@ -209,6 +212,7 @@ export function openSheet(title, html) {
 export function closeSheet() {
     const h = sheetHost();
     if (!h?.classList.contains('on')) return false;
+    if (ui.sheet?.kind === 'import') prepStop();
     h.classList.remove('in');
     setTimeout(() => { h.classList.remove('on'); h.innerHTML = ''; }, 200);
     ui.sheet = null;
@@ -226,12 +230,12 @@ function sheetBody(html, title, again) {
 }
 
 function importSheet() {
-    ui.files = [];
+    prepStop();
     const people = cast();
     ui.sheet = { kind: 'import', who: ui.who || '' };
     openSheet('＋ Хэды', `
         <label class="sk-file"><input type="file" accept="image/*" multiple data-sk-file="1"><span>📷 Скрины — сколько угодно</span></label>
-        <div class="sk-previews" data-sk-prev></div>
+        <div class="sk-previews" data-sk-prev><div class="sk-prev-imgs"></div><span class="sk-prev-n"></span></div>
         <textarea class="sk-in" rows="6" data-sk-new="text" placeholder="…или вставь текст хэдов (можно и то и другое)"></textarea>
         <div class="sk-l">Про кого</div>
         <div class="sk-row wrap"><button class="sk-chip on" data-sk="imp-who" data-v="">✦ сама поймёт</button>${people.map(n => `<button class="sk-chip" data-sk="imp-who" data-v="${esc(n)}">${esc(short(n))}</button>`).join('')}</div>
@@ -279,7 +283,7 @@ function setSheet(id, again = false) {
     const items = s.items.map(i => d.items.find(x => x.id === i)).filter(Boolean);
     const w = C.setWorn(d, s);
     const html = `
-        <div class="sk-setcover">${setCover(s)}</div>
+        <div class="sk-setcover">${setCover(s, true)}</div>
         <input class="sk-in big" data-sk-set="name" value="${esc(s.name)}">
         <div class="sk-row wrap">${people.map(n => `<button class="sk-chip sm${s.who.some(x => same(x, n)) ? ' on' : ''}" data-sk="set-who" data-v="${esc(n)}">${esc(short(n))}</button>`).join('')}</div>
         <div class="sk-row wrap">${C.SECS.map(([sid, , ic]) => `<button class="sk-chip sm${s.sec === sid ? ' on' : ''}" data-sk="set-sec" data-v="${sid}">${ic} ${esc(C.secName(sid, userName()))}</button>`).join('')}</div>
@@ -320,7 +324,17 @@ export async function runQueue() {
             const d = S.get();
             const s = d.sets.find(x => x.pending && !x.err);
             if (!s) break;
-            try { await analyze(s); } catch (e) {
+            // попытка пишется до разбора: если вкладка упадёт на этом скрине, после перезагрузки он не уронит её снова
+            s.tries = (s.tries || 0) + 1;
+            if (s.tries > 3) {
+                s.err = 'страница перезагружалась на этом разборе — «Повторить», когда будет меньше открыто';
+                s.pending = false;
+                S.save(true);
+                renderSoon();
+                continue;
+            }
+            S.save(true);
+            try { await analyze(s); s.tries = 0; } catch (e) {
                 console.warn('[Шкаф] разбор', e);
                 s.err = str(e?.message || e, 160) || 'не вышло';
                 s.pending = false;
@@ -340,7 +354,7 @@ async function analyze(s) {
     const text = C.importInput({ people, user: userName(), era: ui.eras.cur || AI.eraNow(), eras: ui.eras.list, canon: canonTxt, existing, text: s.src.text, hasImg: !!s.src.img, who: s.src.who });
     const content = [{ type: 'text', text }];
     if (s.src.img) {
-        const url = await A.refData(s.src.img, 2000);
+        const url = await imgForModel(s.src.img);
         if (!url) throw new Error('скрин не загрузился');
         content.push({ type: 'image_url', image_url: { url } });
     }
@@ -364,33 +378,173 @@ async function analyze(s) {
     }
 }
 
+// ───────────── скрины без лишней памяти (айфон) ─────────────
+// Safari на айфоне сам перезагружает вкладку, когда у неё кончается память на картинки, а таверна и так тяжёлая.
+// 0.1.0 держал полноразмерные превью, base64 целых скринов и размытые обложки — вкладка падала, и всё пропадало.
+// Теперь каждый скрин раскрывается один раз, сразу после выбора, и тут же отпускается (bitmap.close, холст в ноль);
+// в шкаф и модели — JPEG не шире 1400 (длинные — до 4800 в высоту), на обложку — превью 360×480 (верх скрина);
+// каждая подборка пишется на сервер сразу, как скрин лёг, — упадёт вкладка, принесённое останется и дочитается.
+
+const FULL_W = 1400;
+const FULL_H = 4800;
+const THUMB_W = 360;
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+async function decodeFile(file) {
+    if (typeof createImageBitmap === 'function') {
+        try { return await createImageBitmap(file); } catch { /* не вышло — через <img> */ }
+    }
+    const url = URL.createObjectURL(file);
+    const img = await new Promise((res, rej) => {
+        const i = new Image();
+        i.onload = () => res(i);
+        i.onerror = () => { URL.revokeObjectURL(url); rej(new Error('это не картинка')); };
+        i.src = url;
+    });
+    img.dataset.url = url;
+    return img;
+}
+function releaseSrc(src) {
+    try { src?.close?.(); } catch { /* */ }
+    try { if (src?.dataset?.url) { URL.revokeObjectURL(src.dataset.url); src.src = ''; } } catch { /* */ }
+}
+
+/** Верхний кусок картинки sw×sh → JPEG-blob не больше maxW×maxH; холст обнуляется сразу. */
+async function jpegOf(src, sw, sh, maxW, maxH, q) {
+    const k = Math.min(1, maxW / sw, maxH / sh);
+    const cv = document.createElement('canvas');
+    cv.width = Math.max(1, Math.round(sw * k));
+    cv.height = Math.max(1, Math.round(sh * k));
+    try {
+        const g = cv.getContext('2d');
+        g.fillStyle = '#fff';   // прозрачный PNG → белый фон, а не чёрный
+        g.fillRect(0, 0, cv.width, cv.height);
+        g.drawImage(src, 0, 0, sw, sh, 0, 0, cv.width, cv.height);
+        return await new Promise((res, rej) => cv.toBlob(b => (b ? res(b) : rej(new Error('скрин не сжался'))), 'image/jpeg', q));
+    } finally { cv.width = 0; cv.height = 0; }
+}
+
+/** Один скрин → { full, thumb } (JPEG-blob'ы): для шкафа и модели и превью на обложку. */
+export async function prepFile(file) {
+    const src = await decodeFile(file);
+    try {
+        const w = src.naturalWidth || src.width || 0;
+        const h = src.naturalHeight || src.height || 0;
+        if (!w || !h) throw new Error('пустая картинка');
+        const full = await jpegOf(src, w, h, FULL_W, FULL_H, 0.86);
+        const thumb = await jpegOf(src, w, Math.min(h, Math.round(w * 4 / 3)), THUMB_W, Math.round(THUMB_W * 4 / 3), 0.72);
+        return { full, thumb };
+    } finally { releaseSrc(src); }
+}
+
+const blobData = (blob) => new Promise((res, rej) => {
+    const r = new FileReader();
+    r.onload = () => res(String(r.result));
+    r.onerror = () => rej(new Error('скрин не прочитался'));
+    r.readAsDataURL(blob);
+});
+
+/** Скрин для модели — как лежит (уже ужат при загрузке), без нового холста; не вышло — через Life. */
+async function imgForModel(path) {
+    try {
+        const r = await fetch(path);
+        if (r.ok) {
+            const b = await r.blob();
+            if (b.size && b.size < 8e6 && /^image\//.test(b.type)) return await blobData(b);
+        }
+    } catch { /* */ }
+    return A.refData(path, 2000);
+}
+
+/** Выбрала скрины — готовлю по одному сразу; превью маленькие. */
+function prepStart(files) {
+    prepStop();
+    const P = { files, out: files.map(() => null), urls: [], n: 0, cancel: false, done: null };
+    ui.prep = P;
+    paintPrev(P);
+    P.done = (async () => {
+        for (let k = 0; k < files.length; k++) {
+            if (P.cancel) return;
+            try { P.out[k] = await prepFile(files[k]); } catch (e) { P.out[k] = { err: String(e?.message || e) }; }
+            P.n = k + 1;
+            paintPrev(P, k);
+            await sleep(0);
+        }
+    })();
+}
+function prepStop(P = ui.prep) {
+    if (!P) return;
+    if (ui.prep === P) ui.prep = null;
+    P.cancel = true;
+    for (const u of P.urls.splice(0)) { try { URL.revokeObjectURL(u); } catch { /* */ } }
+}
+function paintPrev(P, k = -1) {
+    const box = document.querySelector('#sk-app [data-sk-prev]');
+    if (!box || ui.prep !== P) return;
+    const o = k >= 0 ? P.out[k] : null;
+    if (o?.thumb) {
+        const u = URL.createObjectURL(o.thumb);
+        P.urls.push(u);
+        box.querySelector('.sk-prev-imgs')?.insertAdjacentHTML('beforeend', `<img src="${u}" alt="">`);
+    }
+    const all = P.files.length;
+    const bad = P.out.filter(x => x?.err).length;
+    const n = box.querySelector('.sk-prev-n');
+    if (n) n.textContent = !all ? '' : `${all} ${plural(all, 'скрин', 'скрина', 'скринов')}${P.n < all ? ` · готовлю ${P.n}/${all}` : ' · готово'}${bad ? ` · ⚠ не открылось: ${bad}` : ''}`;
+}
+
+let importing = false;
 async function startImport() {
+    if (importing) { toast('info', 'Уже несу — секунду'); return; }
     const box = document.querySelector('#sk-app .sk-sheet');
     const text = txt(box?.querySelector('[data-sk-new="text"]')?.value || '');
     const draw = !!box?.querySelector('[data-sk-new="draw"]')?.checked;
     const who = ui.sheet?.who || '';
-    const files = [...ui.files];
+    const P = ui.prep;
+    const files = P?.files || [];
     if (!files.length && !text) { toast('info', 'Кинь скрин или вставь текст'); return; }
-    const d = S.get();
+    importing = true;
+    ui.prep = null;   // лист закроется, а подготовка доживёт — её несу дальше
     closeSheet();
     ui.view = 'sets';
-    const made = [];
-    if (text) { const s = C.fixSet({ pending: true, src: { type: 'text', text, who }, at: Date.now() }); s.draw = draw; d.sets.push(s); made.push(s); }
-    render();
-    for (const f of files) {
-        try {
-            const url = await A.fileToJpeg(f, 2000, 0.88);
-            const path = await A.uploadImage(url, 'shkaf');
-            const s = C.fixSet({ pending: true, src: { type: 'img', img: path, who }, img: path, at: Date.now() });
+    const d = S.get();
+    let made = 0;
+    let bad = 0;
+    try {
+        if (text) {
+            const s = C.fixSet({ pending: true, src: { type: 'text', text, who }, at: Date.now() });
             s.draw = draw;
             d.sets.push(s);
-            made.push(s);
-            S.save();
-            render();
-        } catch (e) { toast('warning', `Скрин не загрузился: ${esc(e?.message || e)}`); }
+            made++;
+            S.save(true);
+        }
+        render();
+        if (files.length > 1) toast('info', `Несу ${files.length} ${plural(files.length, 'скрин', 'скрина', 'скринов')} по одному — каждый сразу в шкаф`);
+        for (let k = 0; k < files.length; k++) {
+            while (P.n <= k && !P.cancel) await sleep(60);
+            const o = P.out[k];
+            P.out[k] = null;
+            try {
+                if (!o?.full) throw new Error(o?.err || 'скрин не открылся');
+                const path = await A.uploadImage(await blobData(o.full), 'shkaf');
+                let thumb = '';
+                try { thumb = await A.uploadImage(await blobData(o.thumb), 'shkaf_mini'); } catch { /* обложка — из самого скрина */ }
+                const s = C.fixSet({ pending: true, src: { type: 'img', img: path, who }, img: path, thumb, at: Date.now() });
+                s.draw = draw;
+                d.sets.push(s);
+                made++;
+                S.save(true);
+                renderSoon();
+            } catch (e) { bad++; console.warn('[Шкаф] скрин', e); }
+        }
+    } finally {
+        importing = false;
+        if (P) prepStop(P);
     }
-    S.save();
-    toast('info', `Принесла ${made.length} — разбираю в фоне, можно играть дальше`);
+    S.save(true);
+    renderSoon();
+    if (made) toast('info', `Принесла ${made}${bad ? ` · ⚠ не загрузились: ${bad}` : ''} — разбираю в фоне, можно играть дальше`);
+    else toast('warning', `Скрины не загрузились (${bad}) — попробуй ещё раз`);
     runQueue();
 }
 
@@ -438,7 +592,7 @@ async function handle(act, el) {
         case 'import': importSheet(); return;
         case 'imp-who': { if (ui.sheet) ui.sheet.who = el.dataset.v; el.parentElement.querySelectorAll('.sk-chip').forEach(c => c.classList.toggle('on', c === el)); return; }
         case 'imp-go': await startImport(); return;
-        case 'retry': { const s = d.sets.find(x => x.id === id); if (s) { s.err = ''; s.pending = true; S.save(); render(); runQueue(); } return; }
+        case 'retry': { const s = d.sets.find(x => x.id === id); if (s) { s.err = ''; s.pending = true; s.tries = 0; S.save(); render(); runQueue(); } return; }
         case 'set-drop': d.sets = d.sets.filter(x => x.id !== id); changed(); return;
         case 'set-open': setSheet(id); return;
         case 'set-wear': { const n = C.wearSet(d, id, true); const s = d.sets.find(x => x.id === id); const c = s ? s.items.filter(i => d.items.find(x => x.id === i)?.conflict).length : 0; toast('success', `Надето: ${n}${c ? ` · ⚠ ${c} спорят с каноном — реши в каждом` : ''}`); changed(); return; }
@@ -455,6 +609,7 @@ async function handle(act, el) {
                 const img = await AI.drawPolaroid(A, C.polaroidPrompt({ t: `${s.name}: ${first?.t || ''}` }, s.who.slice(0, 3), { user: userName() }), s.who.slice(0, 3));
                 s.imgs = [...new Set([s.img || s.src.img, ...s.imgs].filter(Boolean))];
                 s.img = img;
+                s.thumb = '';
                 S.save();
             } finally { ui.busy.delete(key); renderSoon(); }
             return;
@@ -508,9 +663,10 @@ async function handle(act, el) {
 export async function onChange(ev) {
     const el = ev.target;
     if (el.dataset.skFile) {
-        ui.files = [...(el.files || [])];
-        const prev = document.querySelector('#sk-app [data-sk-prev]');
-        if (prev) prev.innerHTML = ui.files.map(f => { try { return `<img src="${URL.createObjectURL(f)}" alt="">`; } catch { return ''; } }).join('') + (ui.files.length ? `<span>${ui.files.length} ${plural(ui.files.length, 'скрин', 'скрина', 'скринов')}</span>` : '');
+        const files = [...(el.files || [])];
+        const box = document.querySelector('#sk-app [data-sk-prev] .sk-prev-imgs');
+        if (box) box.innerHTML = '';
+        if (files.length) prepStart(files); else prepStop();
         return;
     }
     if (el.dataset.skIt) {
